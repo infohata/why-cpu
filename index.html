@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Why is there a CPU next to the GPU?</title>
+<meta name="description" content="A short answer and a deeper look at why computers pair CPUs with GPUs: latency versus throughput, warp divergence, the operating system, who launches GPU work, Amdahl's law, and NVIDIA's Grace Hopper and Vera Rubin.">
+<meta name="theme-color" content="#0e1519">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Why is there a CPU next to the GPU?">
+<meta property="og:description" content="A GPU can be far faster on parallel work. Why do computers still have a CPU? A short answer, then the architecture underneath.">
+<meta property="og:url" content="https://infohata.github.io/why-cpu/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Why is there a CPU next to the GPU?">
+<meta name="twitter:description" content="A GPU can be far faster on parallel work. Why do computers still have a CPU? A short answer, then the architecture underneath.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230e1519'/%3E%3Crect x='5' y='9' width='9' height='14' rx='2' fill='%2373d6be'/%3E%3Cg fill='%235d9fe8'%3E%3Crect x='18' y='9' width='4' height='4'/%3E%3Crect x='24' y='9' width='4' height='4'/%3E%3Crect x='18' y='14' width='4' height='4'/%3E%3Crect x='24' y='14' width='4' height='4'/%3E%3Crect x='18' y='19' width='4' height='4'/%3E%3Crect x='24' y='19' width='4' height='4'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<header>
+ <div class="eyebrow">Explainer · Computer architecture</div>
+ <h1>Why is there a CPU next to the GPU?</h1>
+ <p class="lead">Every so often someone argues that CPUs are a scam: a GPU can be far faster, so the only reason CPUs still exist is that operating systems refuse to run on the GPU. It's not that simple. Architecture is a thing. Here is the short answer, and a deeper look underneath.</p>
+</header>
+
+<section class="short card" id="short" aria-labelledby="short-title">
+ <h2 id="short-title">The short answer</h2>
+ <p>A CPU and a GPU are built for different jobs. NVIDIA's own programming guide puts it this way: a CPU is designed to run one sequence of operations as fast as possible, while a GPU is designed to run thousands of threads in parallel, "trading off lower single-thread performance to achieve much greater total throughput".<sup><a href="#s1" aria-label="Source 1">1</a></sup></p>
+ <ul>
+  <li><strong>Speed on one thread is not the same as total throughput.</strong> A GPU wins when the same work can be split across huge numbers of threads. When threads in a group take different branches, some of them sit idle.<sup><a href="#s2" aria-label="Source 2">2</a></sup></li>
+  <li><strong>The GPU doesn't start itself.</strong> In NVIDIA's CUDA model, applications always start on the CPU, and the CPU launches the GPU's work.<sup><a href="#s2" aria-label="Source 2">2</a></sup></li>
+  <li><strong>The serial part sets a ceiling.</strong> If part of a job can't be parallelized, speeding up the rest only gets you so far. That is Amdahl's law.<sup><a href="#s7" aria-label="Source 7">7</a></sup></li>
+  <li><strong>The GPU maker builds CPUs too.</strong> NVIDIA's Grace Hopper and Vera Rubin systems pair its own CPUs with its GPUs, linked by NVLink-C2C.<sup><a href="#s8" aria-label="Source 8">8</a></sup><sup><a href="#s10" aria-label="Source 10">10</a></sup></li>
+ </ul>
+ <p class="hint">A GPU being much faster on the parallel part of a workload is real. It just doesn't make the CPU pointless.</p>
+</section>
+
+<nav class="toc card" aria-label="Deeper sections">
+ <div class="toc-head"><h2>Go deeper</h2><button type="button" id="toggle-all" class="linkish">Open all sections</button></div>
+ <ol>
+  <li><a href="#latency">Two design goals: fast single threads vs total throughput</a></li>
+  <li><a href="#divergence">Branches: when threads in a warp disagree</a></li>
+  <li><a href="#os">The operating system: interrupts, virtual memory, privilege</a></li>
+  <li><a href="#host">Who launches GPU work</a></li>
+  <li><a href="#amdahl">Amdahl's law, with a slider</a></li>
+  <li><a href="#nvidia">NVIDIA's own CPU + GPU designs</a></li>
+  <li><a href="#turing">Aside: a CPU is more than an ALU</a></li>
+ </ol>
+</nav>
+
+<details class="deep" id="latency">
+ <summary><span class="num">1</span><span>Two design goals: fast single threads vs total throughput</span></summary>
+ <div class="deep-body">
+  <p>NVIDIA's CUDA Programming Guide (introduction, last updated 31 October 2026) describes the split directly:<sup><a href="#s1" aria-label="Source 1">1</a></sup></p>
+  <blockquote>While a CPU is designed to excel at executing a serial sequence of operations (called a thread) as fast as possible and can execute a few tens of these threads in parallel, a GPU is designed to excel at executing thousands of threads in parallel, trading off lower single-thread performance to achieve much greater total throughput.</blockquote>
+  <blockquote>GPUs are specialized for highly parallel computations and devote more transistors to data processing units, while CPUs dedicate more transistors to data caching and flow control.</blockquote>
+  <p>So the two chips spend their transistors differently. The CPU spends more on caches and flow control, which help one thread finish sooner. The GPU spends more on data processing units, which help many threads finish together.</p>
+  <p>NVIDIA describes its own Vera CPU in the same terms. Its Olympus cores are "designed for the sequential, branch-heavy CPU work that dominates RL and agent execution", and NVIDIA lists a neural branch predictor and deep out-of-order execution among the core's features (NVIDIA Technical Blog, 7 July 2026).<sup><a href="#s12" aria-label="Source 12">12</a></sup> Branch prediction and out-of-order execution are ways of keeping one thread moving; they are part of the "flow control" a CPU spends transistors on.</p>
+  <div class="table-wrap">
+  <table>
+   <caption>How NVIDIA describes the two designs. Wording follows the cited sources.</caption>
+   <thead><tr><th scope="col"></th><th scope="col">CPU</th><th scope="col">GPU</th></tr></thead>
+   <tbody>
+    <tr><th scope="row">Design goal</th><td>Run a serial sequence of operations as fast as possible<sup><a href="#s1">1</a></sup></td><td>Run thousands of threads in parallel<sup><a href="#s1">1</a></sup></td></tr>
+    <tr><th scope="row">Parallel threads</th><td>A few tens<sup><a href="#s1">1</a></sup></td><td>Thousands<sup><a href="#s1">1</a></sup></td></tr>
+    <tr><th scope="row">Single-thread performance</th><td>The priority<sup><a href="#s1">1</a></sup></td><td>Traded off for greater total throughput<sup><a href="#s1">1</a></sup></td></tr>
+    <tr><th scope="row">More transistors spent on</th><td>Data caching and flow control<sup><a href="#s1">1</a></sup></td><td>Data processing units<sup><a href="#s1">1</a></sup></td></tr>
+    <tr><th scope="row">GPU thread grouping</th><td>Not applicable</td><td>Warps of 32 threads, executed in a SIMT model<sup><a href="#s2">2</a></sup></td></tr>
+   </tbody>
+  </table>
+  </div>
+ </div>
+</details>
+
+<details class="deep" id="divergence">
+ <summary><span class="num">2</span><span>Branches: when threads in a warp disagree</span></summary>
+ <div class="deep-body">
+  <p>On an NVIDIA GPU, threads are grouped into warps of 32. The CUDA Programming Guide explains that a warp executes in a SIMT (Single-Instruction Multiple-Threads) model: all threads in the warp execute the same instruction at the same time, but each thread may follow a different branch.<sup><a href="#s2" aria-label="Source 2">2</a></sup></p>
+  <p>When threads in a warp take different paths, the guide says, "the threads which do not follow the branch will be masked off while the threads which follow the branch are executed". If a condition is true for only half the threads, the other half is masked off meanwhile. The guide calls this warp divergence, and adds that GPU utilization "is maximized when threads within a warp follow the same control flow path".<sup><a href="#s2" aria-label="Source 2">2</a></sup></p>
+
+  <figure class="warp">
+   <figcaption>Illustration of the guide's example: a condition true for half the threads in a warp. Each row is one path; each square is one of the 32 lanes.</figcaption>
+   <div class="warp-row"><span class="warp-label">Path A (condition true)</span><span class="lanes" id="lanes-a" aria-hidden="true"></span></div>
+   <div class="warp-row"><span class="warp-label">Path B (condition false)</span><span class="lanes" id="lanes-b" aria-hidden="true"></span></div>
+   <p class="hint">While the lanes on one path execute, the lanes on the other path are masked off. Drawn for illustration; it is not a timing measurement.</p>
+  </figure>
+
+  <p>Code full of data-dependent decisions, where neighbouring threads often go different ways, gets less out of this arrangement than code where all threads do the same thing to different data. NVIDIA's description of the Vera CPU's neural branch predictor, which "keeps pipelines moving through complex control flow in Python, simulators, reward logic, and tools", points at the kind of work it designs CPUs for.<sup><a href="#s12" aria-label="Source 12">12</a></sup></p>
+ </div>
+</details>
+
+<details class="deep" id="os">
+ <summary><span class="num">3</span><span>The operating system: interrupts, virtual memory, privilege</span></summary>
+ <div class="deep-body">
+  <p>A computer also has to react to the outside world and keep programs apart. The Linux kernel documentation describes the pieces:</p>
+  <ul>
+   <li><strong>Interrupts.</strong> "An IRQ is an interrupt request from a device." Devices signal the processor, and the kernel has a generic layer for handling those interrupts across different interrupt controller hardware.<sup><a href="#s4" aria-label="Source 4">4</a></sup><sup><a href="#s3" aria-label="Source 3">3</a></sup></li>
+   <li><strong>Virtual memory.</strong> "Page tables map virtual addresses as seen by the CPU into physical addresses as seen on the external memory bus." Linux defines them as a hierarchy, currently five levels high.<sup><a href="#s5" aria-label="Source 5">5</a></sup></li>
+   <li><strong>User mode and kernel mode.</strong> On x86, the kernel documents entry points into kernel code, such as the <code>syscall</code> instruction, and describes entries "from user mode to kernel mode" and the return to user space.<sup><a href="#s6" aria-label="Source 6">6</a></sup> Page Table Isolation keeps separate page tables for running user space and for the kernel, and switches between them "when the kernel is entered via syscalls, interrupts or exceptions".<sup><a href="#s13" aria-label="Source 13">13</a></sup></li>
+  </ul>
+  <p>These are jobs about reacting quickly to events and controlling access, not about applying the same arithmetic to millions of data items. GPUs do have memory management of their own: NVIDIA describes how, in PCIe-connected systems without Address Translation Services, "the CPU and the GPU have independent per-process page tables", while in Grace Hopper systems ATS lets the CPU and GPU share a single per-process page table.<sup><a href="#s9" aria-label="Source 9">9</a></sup> Even there, the CPU is part of the memory story.</p>
+  <p>A browser shows the same layering in user space. Chromium's design document describes a main "browser process" that "runs the UI and manages renderer and other processes", with renderers kept apart from each other and from the rest of the system, which it compares to the memory protection operating systems provide.<sup><a href="#s14" aria-label="Source 14">14</a></sup></p>
+ </div>
+</details>
+
+<details class="deep" id="host">
+ <summary><span class="num">4</span><span>Who launches GPU work</span></summary>
+ <div class="deep-body">
+  <p>In NVIDIA's CUDA model the CPU is called the host and the GPU the device. The programming guide says:<sup><a href="#s2" aria-label="Source 2">2</a></sup></p>
+  <blockquote>The CUDA programming model assumes a heterogeneous computing system, which means a system that includes both GPUs and CPUs.</blockquote>
+  <blockquote>CUDA applications execute some part of their code on the GPU, but applications always start execution on the CPU. The host code, which is the code that runs on the CPU, can use CUDA APIs to copy data between the host memory and device memory, start code executing on the GPU, and wait for data copies or GPU code to complete. The CPU and GPU can both be executing code simultaneously, and best performance is usually found by maximizing utilization of both CPUs and GPUs.</blockquote>
+  <p>So in this model the GPU is a partner, not a replacement. The CPU starts the program, moves data, launches kernels, and waits for results, while both can work at the same time.</p>
+  <p>NVIDIA describes its Vera CPU the same way in a data center: "NVIDIA Vera delivers system-level efficiency as the host CPU for" accelerated systems, including Vera Rubin NVL72, and "Vera feeds GPUs for large-scale AI while running the CPU work that keeps the factory operating".<sup><a href="#s11" aria-label="Source 11">11</a></sup></p>
+ </div>
+</details>
+
+<details class="deep" id="amdahl">
+ <summary><span class="num">5</span><span>Amdahl's law, with a slider</span></summary>
+ <div class="deep-body">
+  <p>In 1967 Gene Amdahl argued that the sequential part of a workload limits what parallelism can achieve. He wrote that "the effort expended on achieving high parallel processing rates is wasted unless it is accompanied by achievements in sequential processing rates of very nearly the same magnitude" (AFIPS Spring Joint Computer Conference, 1967, pp. 483-485).<sup><a href="#s7" aria-label="Source 7">7</a></sup></p>
+  <p>The modern form, as stated by Hill and Marty (IEEE Computer, July 2008): if a fraction <i>f</i> of a computation can be parallelized and the rest, 1 - <i>f</i>, is sequential, the speedup on <i>n</i> processors is 1 / ((1 - <i>f</i>) + <i>f</i> / <i>n</i>).<sup><a href="#s15" aria-label="Source 15">15</a></sup> Below, <i>s</i> is the serial fraction, so <i>s</i> = 1 - <i>f</i>.</p>
+
+  <div class="model card" id="model">
+   <div class="control-title"><h3>Try it: three ways to run one workload</h3><button class="linkish" id="reset" type="button">Reset</button></div>
+   <div class="model-grid">
+    <div class="controls">
+     <div class="control">
+      <label class="range-label" for="serial">Serial fraction of the workload, <i>s</i> <output id="serial-out" for="serial">5%</output></label>
+      <input type="range" id="serial" min="0" max="100" step="0.5" value="5">
+      <div class="limits"><span>0%</span><span>100%</span></div>
+      <p class="hint">The share of the workload's CPU-only running time spent in parts that can't be parallelized.</p>
+     </div>
+     <div class="control">
+      <label class="range-label" for="pspeed">GPU speedup on the parallel part, <i>P</i> <output id="pspeed-out" for="pspeed">50x</output></label>
+      <input type="range" id="pspeed" min="1" max="200" step="1" value="50">
+      <div class="limits"><span>1x</span><span>200x</span></div>
+      <p class="hint">How many times faster the parallel part runs on the GPU than on the CPU.</p>
+     </div>
+     <div class="control">
+      <label class="range-label" for="slow">GPU single-thread slowdown on the serial part, <i>k</i> <output id="slow-out" for="slow">5x</output></label>
+      <input type="range" id="slow" min="1" max="50" step="0.5" value="5">
+      <div class="limits"><span>1x</span><span>50x</span></div>
+      <p class="hint">Used only for "GPU-only": how many times longer the serial part takes on one GPU thread than on the CPU.</p>
+     </div>
+     <p class="assumption">All three sliders are illustrative model parameters, not measurements of any real CPU or GPU.</p>
+    </div>
+
+    <div class="results">
+     <div class="stats" aria-live="polite">
+      <div class="stat"><span class="label"><i class="swatch cpu"></i>CPU-only</span><strong id="r-cpu">1.00x</strong><span class="sub">Baseline: everything on the CPU.</span></div>
+      <div class="stat"><span class="label"><i class="swatch gpu"></i>GPU-only</span><strong id="r-gpu">3.72x</strong><span class="sub">Parallel part on the GPU; serial part on one GPU thread, <i>k</i> times slower.</span></div>
+      <div class="stat"><span class="label"><i class="swatch both"></i>CPU + GPU</span><strong id="r-both">14.5x</strong><span class="sub">Serial part on the CPU; parallel part on the GPU.</span></div>
+     </div>
+     <figure class="chart">
+      <svg id="chart" viewBox="0 0 640 360" role="img" aria-labelledby="chart-title chart-desc"></svg>
+      <figcaption id="chart-title">Speedup over CPU-only, against the serial fraction. The vertical line marks the slider.</figcaption>
+      <p class="sr" id="chart-desc"></p>
+     </figure>
+    </div>
+   </div>
+
+   <details class="formulas">
+    <summary>The formulas and what the model leaves out</summary>
+    <p>Times are measured relative to the CPU-only running time, which is 1. The serial part takes time <i>s</i> on the CPU, and the parallel part takes time 1 - <i>s</i>.</p>
+    <ul class="formula-list">
+     <li>CPU-only: time = 1, speedup = 1</li>
+     <li>CPU + GPU: time = <i>s</i> + (1 - <i>s</i>) / <i>P</i></li>
+     <li>GPU-only: time = <i>s</i> x <i>k</i> + (1 - <i>s</i>) / <i>P</i></li>
+    </ul>
+    <p>Speedup is 1 divided by the time. The CPU + GPU formula is Amdahl's law with <i>n</i> replaced by the GPU's parallel speedup <i>P</i>.<sup><a href="#s15" aria-label="Source 15">15</a></sup></p>
+    <p>The model leaves out data transfer between CPU and GPU, kernel launch overhead, and the fact that real serial and parallel parts are not cleanly separated. The GPU-only case assumes the serial part runs on a single GPU thread that is <i>k</i> times slower than the CPU; <i>k</i> is an assumption you choose, not a published figure. Set <i>k</i> to 1 and GPU-only matches CPU + GPU.</p>
+   </details>
+   <noscript><p>The sliders need JavaScript. With the default settings (serial fraction 5%, GPU parallel speedup 50x, GPU single-thread slowdown 5x), the model gives CPU-only 1.00x, GPU-only 3.72x and CPU + GPU 14.5x.</p></noscript>
+  </div>
+
+  <p>The lesson from the curves: as the serial fraction grows, every option is pulled down toward the speed of the serial part. With a CPU handling that part at full speed, the CPU + GPU line stays above the GPU-only line whenever the GPU's single thread is slower than the CPU on serial work.</p>
+ </div>
+</details>
+
+<details class="deep" id="nvidia">
+ <summary><span class="num">6</span><span>NVIDIA's own CPU + GPU designs</span></summary>
+ <div class="deep-body">
+  <p>NVIDIA, the GPU maker, designs its own CPUs and sells them paired with its GPUs.</p>
+
+  <h3>Grace Hopper (GH200)</h3>
+  <ul>
+   <li>The GH200 Grace Hopper Superchip combines an Arm-based Grace CPU and a Hopper GPU using NVLink-C2C, "to deliver a CPU+GPU coherent memory model". NVIDIA gives the coherent interface as 900 GB/s, which it says is 7x faster than PCIe Gen5.<sup><a href="#s8" aria-label="Source 8">8</a></sup></li>
+   <li>The Grace CPU delivers up to 72 Arm Neoverse V2 cores with up to 512 GB of LPDDR5X memory (NVIDIA Technical Blog, 10 November 2022).<sup><a href="#s9" aria-label="Source 9">9</a></sup></li>
+   <li>With ATS, the CPU and GPU share a single per-process page table, so CPU and GPU threads can access system-allocated memory whether it physically sits in CPU or GPU memory.<sup><a href="#s9" aria-label="Source 9">9</a></sup></li>
+  </ul>
+
+  <h3>Vera Rubin</h3>
+  <ul>
+   <li>NVIDIA Vera Rubin NVL72 combines 72 Rubin GPUs and 36 Vera CPUs in a rack, with sixth-generation NVLink.<sup><a href="#s10" aria-label="Source 10">10</a></sup></li>
+   <li>The Vera Rubin Superchip pairs 2 Rubin GPUs with 1 Vera CPU. NVIDIA lists its NVLink-C2C bandwidth as 1.8 TB/s, and 65 TB/s for the NVL72 rack.<sup><a href="#s10" aria-label="Source 10">10</a></sup></li>
+   <li>The Vera CPU has 88 custom NVIDIA Olympus cores and 176 threads, with up to 1.5 TB of LPDDR5X memory.<sup><a href="#s10" aria-label="Source 10">10</a></sup><sup><a href="#s11" aria-label="Source 11">11</a></sup> NVIDIA describes NVLink-C2C as delivering "up to 1.8 TB/s of coherent bandwidth between Vera CPUs and NVIDIA GPUs".<sup><a href="#s11" aria-label="Source 11">11</a></sup></li>
+   <li>NVIDIA calls Vera "the host CPU for" accelerated systems including Vera Rubin NVL72, and says its Olympus cores are "built for complex, branch-heavy, latency-sensitive work".<sup><a href="#s11" aria-label="Source 11">11</a></sup></li>
+   <li>Vera Rubin NVL4 pairs four Rubin GPUs with two Vera CPUs over NVLink-C2C.<sup><a href="#s10" aria-label="Source 10">10</a></sup></li>
+   <li>Status: NVIDIA's Vera Rubin NVL72 page says "Available Now" (checked 1 January 2027). An NVIDIA blog post of 16 March 2026 said Vera Rubin NVL72 was in full production and on track to ship in the second half of 2026.<sup><a href="#s10" aria-label="Source 10">10</a></sup><sup><a href="#s16" aria-label="Source 16">16</a></sup></li>
+  </ul>
+  <p>The same 16 March 2026 post describes a separate Vera CPU rack with up to 256 Vera CPUs, for reinforcement learning and agent sandbox environments, and mentions "the Kyber NVL144 rack design" for the later Feynman generation.<sup><a href="#s16" aria-label="Source 16">16</a></sup> So NVL144 is not listed here as a Vera Rubin product.</p>
+ </div>
+</details>
+
+<details class="deep" id="turing">
+ <summary><span class="num">7</span><span>Aside: a CPU is more than an ALU</span></summary>
+ <div class="deep-body">
+  <p>Opinion: the puzzle game <a href="https://store.steampowered.com/app/1444480/Turing_Complete/">Turing Complete</a> (LevelHead, released 2 October 2021) is a good way to see this. Its store page describes building "from NAND gates to arithmetic, memory and all the way to full CPU architectures", and wiring up screens, timers, keyboard input and other components.<sup><a href="#s17" aria-label="Source 17">17</a></sup> Working through it makes clear that a processor is not just the part that does arithmetic: it also needs control, memory and ways to talk to the outside world.</p>
+ </div>
+</details>
+
+<section class="sources-sec" id="sources" aria-labelledby="sources-title">
+ <h2 id="sources-title">Sources</h2>
+ <ol class="sources">
+  <li id="s1"><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/introduction.html">NVIDIA CUDA Programming Guide, 1. Introduction</a>: CPU and GPU design goals, single-thread performance versus throughput, transistor allocation. Page marked last updated 31 October 2026.</li>
+  <li id="s2"><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html">NVIDIA CUDA Programming Guide, 1.2 Programming Model</a>: heterogeneous systems, host and device, applications start on the CPU, kernel launch, warps of 32 threads, SIMT and warp divergence.</li>
+  <li id="s3"><a href="https://docs.kernel.org/core-api/genericirq.html">Linux kernel documentation, Linux generic IRQ handling</a>.</li>
+  <li id="s4"><a href="https://docs.kernel.org/core-api/irq/concepts.html">Linux kernel documentation, What is an IRQ?</a></li>
+  <li id="s5"><a href="https://docs.kernel.org/mm/page_tables.html">Linux kernel documentation, Page Tables</a>.</li>
+  <li id="s6"><a href="https://docs.kernel.org/arch/x86/entry_64.html">Linux kernel documentation, Kernel Entries (x86)</a>: syscall entry, user mode and kernel mode.</li>
+  <li id="s7"><a href="https://doi.org/10.1145/1465482.1465560">Gene M. Amdahl, "Validity of the single processor approach to achieving large scale computing capabilities", AFIPS Conference Proceedings, Spring Joint Computer Conference, 1967, pp. 483-485</a>.</li>
+  <li id="s8"><a href="https://www.nvidia.com/en-us/data-center/grace-hopper-superchip/">NVIDIA Grace Hopper Superchip</a>: NVLink-C2C, CPU+GPU coherent memory model, 900 GB/s.</li>
+  <li id="s9"><a href="https://developer.nvidia.com/blog/nvidia-grace-hopper-superchip-architecture-in-depth/">NVIDIA Technical Blog, "NVIDIA Grace Hopper Superchip Architecture In-Depth", 10 November 2022</a>: Grace core count and memory, ATS and shared page tables.</li>
+  <li id="s10"><a href="https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/">NVIDIA Vera Rubin NVL72</a>: 72 Rubin GPUs and 36 Vera CPUs, superchip configuration, NVLink-C2C bandwidth, Vera core count, NVL4.</li>
+  <li id="s11"><a href="https://www.nvidia.com/en-us/data-center/vera-cpu/">NVIDIA Vera CPU</a>: host CPU role, Olympus cores, branch-heavy work, NVLink-C2C up to 1.8 TB/s.</li>
+  <li id="s12"><a href="https://developer.nvidia.com/blog/nvidia-vera-cpu-boosts-ai-factory-throughput-to-accelerate-agentic-workloads/">NVIDIA Technical Blog, "NVIDIA Vera CPU Boosts AI Factory Throughput to Accelerate Agentic Workloads", 7 July 2026</a>: sequential, branch-heavy CPU work; neural branch predictor; out-of-order execution.</li>
+  <li id="s13"><a href="https://docs.kernel.org/arch/x86/pti.html">Linux kernel documentation, Page Table Isolation (PTI)</a>.</li>
+  <li id="s14"><a href="https://www.chromium.org/developers/design-documents/multi-process-architecture/">Chromium, Multi-process Architecture</a>.</li>
+  <li id="s15"><a href="https://research.cs.wisc.edu/multifacet/papers/ieeecomputer08_amdahl_multicore.pdf">Mark D. Hill and Michael R. Marty, "Amdahl's Law in the Multicore Era", IEEE Computer, July 2008</a> (PDF): modern statement of Amdahl's law and the parallel speedup formula.</li>
+  <li id="s16"><a href="https://developer.nvidia.com/blog/nvidia-vera-rubin-pod-seven-chips-five-rack-scale-systems-one-ai-supercomputer/">NVIDIA Technical Blog, "NVIDIA Vera Rubin POD: Seven Chips, Five Rack-Scale Systems, One AI Supercomputer", 16 March 2026</a>: production status, Vera CPU rack, Kyber NVL144 for the Feynman era.</li>
+  <li id="s17"><a href="https://store.steampowered.com/app/1444480/Turing_Complete/">Turing Complete on Steam</a>: developer, release date and description.</li>
+ </ol>
+</section>
+
+<footer><span>Sources last checked 1 January 2027.</span><span>Kęstutis Januškevičius · by <a href="https://x.com/infohata">@infohata</a></span></footer>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
